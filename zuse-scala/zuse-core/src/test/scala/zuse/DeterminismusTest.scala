@@ -21,7 +21,7 @@ class DeterminismusTest extends munit.FunSuite:
 
   private def alsStdout(as: List[Antwort]): String = as.flatMap(_.zeilen).map(_ + "\n").mkString
 
-  private val phasen = List("phase0")
+  private val phasen = List("phase0", "phase1")
 
   phasen.foreach { session =>
     test(s"$session: zweimal ausgeführt, identische Antworten") {

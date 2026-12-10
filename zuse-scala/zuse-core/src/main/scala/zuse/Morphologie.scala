@@ -198,7 +198,8 @@ final case class Lesart(
 /** 辞書引き＋活用表 → レンマと TFS { POS, Kasus, Genus, Numerus, Person, Tempus }。 */
 object Morphologie:
   private def ausLexem(lexem: Lexem, lemma: String, surface: String, position: Int): List[Lesart] =
-    val basis = Tfs.neu(lemma, lexem.pos).copy(genus = lexem.genus, casus = lexem.casus)
+    // 前置詞は支配格 (praep_kasus) を格素性として持つ
+    val basis = Tfs.neu(lemma, lexem.pos).copy(genus = lexem.genus, casus = lexem.casus.orElse(lexem.praepKasus))
     if lexem.lesarten.nonEmpty then
       lexem.lesarten.map { l =>
         val t = basis.copy(casus = Some(l.casus), genus = l.genus.orElse(lexem.genus), numerus = Some(l.num))

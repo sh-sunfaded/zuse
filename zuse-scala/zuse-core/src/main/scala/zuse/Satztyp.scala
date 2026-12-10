@@ -10,10 +10,14 @@ enum Satztyp:
   case V1
   /** W 質問 */
   case Wfrage
+  /** 前置された従属節（weil/dass/wenn …, 主節） */
+  case Vorangestellt
 
 object Satztyp:
   def istFiniteVerb(lesarten: List[Lesart]): Boolean =
     lesarten.exists(l => l.tfs.pos == Pos.Verb && l.tfs.tempus.isDefined)
+
+  private val subjunktionen: List[String] = List("weil", "dass", "wenn")
 
   private def hatPos(lesarten: List[Lesart], pos: Pos): Boolean = lesarten.exists(_.tfs.pos == pos)
 
@@ -29,6 +33,8 @@ object Satztyp:
           if hatPos(erste, Pos.W) then Right(Satztyp.Wfrage)
           else if istFiniteVerb(erste) then Right(Satztyp.V1)
           else Left(Fehler.e202(Some(erstesTok.position)))
+        else if erste.exists(l => l.tfs.pos == Pos.Konj && subjunktionen.contains(l.tfs.lemma)) then
+          Right(Satztyp.Vorangestellt)
         else if rest.exists { case (_, ls) => istFiniteVerb(ls) } then Right(Satztyp.V2)
         // 前置動詞（V1語順）の平叙文も受理する
         else if istFiniteVerb(erste) then Right(Satztyp.V1)

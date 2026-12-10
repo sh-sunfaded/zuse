@@ -113,7 +113,13 @@ object Parser:
         case None => Left(Fehler.e200(None))
         case Some(t) =>
           val pos = position(t).orElse(Some(0))
-          if hatPos(t, Pos.Pronomen) then
+          if hatPos(t, Pos.Praeposition) then
+            val praep = ersteLemma(t).getOrElse("")
+            val casus = lesartenAn(t).flatMap(_.tfs.casus).headOption.getOrElse(Kasus.Akk)
+            liesNp(k + 1).flatMap { case (nps, next) =>
+              nps.headOption.map(np => (Konst.Pp(praep, casus, np), next)).toRight(Fehler.e200(pos))
+            }
+          else if hatPos(t, Pos.Pronomen) then
             lesartenAn(t).find(_.tfs.pos == Pos.Pronomen).orElse(lesartenAn(t).headOption) match
               case Some(l) => Right((Konst.Pronomen(l), k + 1))
               case None    => Left(Fehler.e200(pos))
@@ -125,6 +131,7 @@ object Parser:
             Right((Konst.Adv(lesartenAn(t).headOption.fold("")(_.surface)), k + 1))
           else if hatPos(t, Pos.Adjektiv) then
             lesartenAn(t).headOption.map(l => (Konst.Adjektiv(l), k + 1)).toRight(Fehler.e200(pos))
+          else if hatPos(t, Pos.Partikel) && ersteLemma(t).contains("nicht") then Right((Konst.Pol, k + 1))
           else Left(Fehler.e200(pos))
 
     def finitesVerb(t: Int, fehler: Fehler): E[Lesart] =
@@ -167,6 +174,33 @@ object Parser:
       (mittelfeld, neg, _)     <- p.liesFeld(nach, k => p.wort(k).exists(t => !p.hatPos(t, Pos.Konj)))
     yield Clause(None, vorfeld, verb, mittelfeld, neg)
 
+  /** 従属節（V-end: 定動詞が末尾）を読む。konj の直後 ab から、トークン番号 bis（排他）まで。 */
+  private def liesNebensatz(p: P, ab: Int, bis: Int, konj: String): E[Clause] =
+    p.worte.filter(_ < bis).lastOption match
+      case None => Left(Fehler.e201(None))
+      case Some(t) =>
+        for
+          verb <- p.finitesVerb(t, Fehler.e201(p.position(t)))
+          (konst, neg, _) <- p.liesFeld(ab, k => p.wort(k).exists(_ < t))
+        yield Clause(Some(konj), Nil, verb, konst, neg)
+
+  /** 前置された従属節＋主節。主節は V1（定動詞が先頭）でも V2 でもよい。 */
+  private def liesVorangestellt(p: P): E[List[Clause]] =
+    p.wort(0) match
+      case None => Left(Fehler.e201(None))
+      case Some(t0) =>
+        val konj  = p.ersteLemma(t0).getOrElse("")
+        val komma = p.tokens.indexWhere(t => t.interp && t.text == ",")
+        if komma < 0 then liesNebensatz(p, 1, p.tokens.length, konj).map(List(_))
+        else
+          liesNebensatz(p, 1, komma, konj).flatMap { neben =>
+            val wortPos = p.worte.indexWhere(_ > komma)
+            if wortPos < 0 then Right(List(neben))
+            else
+              val verbFirst = p.wort(wortPos).exists(p.istFinit)
+              liesHauptsatz(p, wortPos, verbFirst).map(haupt => List(neben, haupt))
+          }
+
   def parse(tokens: List[Token], lesarten: List[List[Lesart]], typ: Satztyp): E[Satz] =
     val p = new P(tokens.toVector, lesarten.toVector)
     typ match
@@ -180,6 +214,7 @@ object Parser:
           wh = Wh(w.tfs.casus.getOrElse(Kasus.Akk), w.menschlich, w.surface)
           clause <- liesHauptsatz(p, 1, verbFirst = true)
         yield Satz.Frage(Some(wh), clause)
+      case Satztyp.Vorangestellt => liesVorangestellt(p).map(Satz.Deklarativ(_))
 
   private def liesBefehl(p: P): E[Befehl] =
     for

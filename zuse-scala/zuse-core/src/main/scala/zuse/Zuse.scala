@@ -42,7 +42,8 @@ object Zuse:
                 case Aktion.Frage(qlf, wh, lokal) =>
                   val s4 = s3 ++ List(
                     Spur("Rollen", s"Unifikation: ${qlf.atom}"),
-                    Spur("Skopus", qlf.toString)
+                    Spur("Skopus", qlf.toString),
+                    Spur("DRS", Drs.ausQlf(qlf).toString)
                   )
                   stufe(s4, Inferenz.frageBeantworten(qlf, wh, wissen, lokal)) { (antwort, s4) =>
                     Lauf(s4 :+ Spur("Inferenz", antwort.zeilen.headOption.getOrElse("")), Right(antwort))
