@@ -1,7 +1,7 @@
 package zuse
 
 class FehlerTest extends munit.FunSuite:
-  test("alle 12 Codes, Texte wie im Rust-Original") {
+  test("alle 12 Codes, Texte wie im Auftrag") {
     val f = Fehler.e100("Auto", None)
     assertEquals(f.code, "E100")
     assertEquals(f.art, FehlerArt.Lexikon)

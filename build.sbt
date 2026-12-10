@@ -42,7 +42,8 @@ lazy val cli = (project in file("zuse-cli"))
     ),
     Compile / mainClass := Some("zuse.cli.Main"),
     // SessionsTest が別 JVM で zuse.cli.Main を起動するためのクラスパス
-    Test / javaOptions += {
+    // 絶対パスを含むので sbt 2 のキャッシュに載せない（チェックアウトを移すと古いパスが残るため）
+    Test / javaOptions += Def.uncached {
       val conv = fileConverter.value
       val cp   = (Compile / fullClasspath).value.map(a => conv.toPath(a.data).toAbsolutePath.toString)
       s"-Dzuse.classpath=${cp.mkString(java.io.File.pathSeparator)}"
@@ -65,4 +66,4 @@ lazy val cli = (project in file("zuse-cli"))
 
 lazy val root = (project in file("."))
   .aggregate(core, cli)
-  .settings(name := "zuse-scala", publish / skip := true)
+  .settings(name := "zuse", publish / skip := true)

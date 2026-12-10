@@ -1,72 +1,113 @@
-# zuse
+# Zuse（Scala 3 実装）
 
-Zuse（仮称）は、正しいドイツ語の文を1行ずつ入力すると、その文をそのままプログラムとして解釈・実行する対話型処理系（REPL＋バッチ）です。内部は論理型プログラミング言語で、叙述文＝事実の追加、規則文＝ルール、質問文＝SLD導出＋単一化による結果の結論です。
+正しいドイツ語を1行ずつ解釈・実行する対話型処理系 Zuse の Scala 3 実装です。
+仕様は `ZUSE_SCALA_ORDER.md`。範囲は **Phase 0＋1** のみです。
 
-Phase 0＋1 の実装です（発注書 §12 のスコープ外機能は未実装）。
+## 必要環境
 
-## ビルドと実行
+- JDK 17 以上（JDK 21 で確認）
+- sbt 2.x（`project/build.properties` で 2.0.12 を指定）
+- Scala 3.9.0（sbt が取得）
 
-```sh
-cargo build --workspace --release
-cargo test --workspace
-cargo clippy --workspace --all-targets   # 警告ゼロ
+依存は upickle（JSON）、scopt（CLI）、munit（テスト）、sbt-wartremover（lint）だけです。
 
-./target/release/zuse                                  # REPL（終了は「Ende。」）
-./target/release/zuse --datei tests/sessions/phase0.zuse   # バッチ実行
-./target/release/zuse --trace                          # 7段トレース（stderr）
-./target/release/zuse --offen                         # NONE応答を「Ich weiß es nicht。」に
+## ビルドとテスト
+
+```bash
+sbt compile
 ```
 
-起動引数: `zuse [--trace] [--offen] [--datei <skript.zuse>]`。
+```bash
+sbt testFull
+```
 
-- `--datei`: バッチ実行。出力は**応答のみ**（各入力行に対する応答行。叙述文・規則文は無出力）。入力行の先頭の `> ` は取り除かれます。エラーが出ても後続行は処理します（エラー文を1行出力）。
-- `--trace`: 7段トレース `[Morphologie] [Struktur] [Makros] [Rollen] [Skopus] [DRS] [Inferenz]` を **stderr** に出します（stdout は応答のみのまま）。`Zeig jeden Schritt.` でも on/off でき、応答は `Ok.`。
-- `--offen`: 閉世界のデフォルト（NONE→`Nein.`）を開世界（NONE→`Ich weiß es nicht.`）に切り替えます。
-- REPL はプロンプトを表示せず、パイプ入力前提です。`Ende.` で `Auf Wiedersehen.` を出して終了します。
+sbt 2 の `test` は差分実行（testQuick）です。全テストを必ず流すときは `testFull` を使います。
+`scalacOptions` は `-Werror -deprecation -feature -unchecked` で、警告が1つでも出るとビルドが失敗します。
+core は `wartremoverErrors ++= Warts.unsafe`（＋`MutableDataStructures`）でコンパイルします。
 
-## セッション資産
+## 実行
 
-`tests/sessions/` に受け入れセッションを置きます。形式: `<名前>.zuse`（入力のみ。`> ` で始まる行が入力）と `<名前>.erwartet`（期待出力のみ）。
+起動スクリプト `./zuse` を build.sbt の独自タスクで生成します（sbt プラグインは使いません）。
 
-- `phase0.zuse` / `phase0.erwartet` — Phase 0 の対話（発注書 §11 とバイト一致）
-- `phase1.zuse` / `phase1.erwartet` — Phase 1 の対話（同上。末尾の `Zeig alle Fakten.` の出力は下記の実装者定義どおり）
+```bash
+sbt cli/zuseSkript
+```
 
-セッション資産は**追記のみ**許可。期待出力の変更は差分として痕跡を残すこと（発注書 §4.7）。
+```bash
+./zuse --datei tests/sessions/phase1.zuse
+```
 
-結合テスト（`zuse-cli/tests/sessions.rs`）が `zuse --datei` の stdout と `.erwartet` の**バイト比較**、および3回実行のバイト同一性を検証します。`zuse-core/tests/determinismus.rs` が同一セッションを `interpretiere` で2回実行し応答列の同一性を検証します。
+```bash
+printf 'Der Hund jagt die Katze.\nJagt der Hund die Katze?\nEnde.\n' | ./zuse
+```
 
-## 実装者が確定した応答形式（発注書 §9「実装者定義」項目）
+sbt から直接実行することもできます。
 
-すべて deterministic（連想容器は BTreeMap/BTreeSet、一覧は登録順の Vec）です。
+```bash
+sbt "cli/run --datei tests/sessions/phase0.zuse"
+```
 
-- `Zeig alle Fakten.`: 登録順に1行1文。既知個体は定冠詞で再文する。種類事実は `Der Hund ist ein Hund.`、形容詞は `Der Hund ist müde.`、1項動詞は `Der Hund schläft.`、2項動詞は `Der Hund jagt die Katze.`、否定は文末に ` nicht`（`Der Hund schläft nicht.`）。0件は `Nichts.`。
-- `Zeig alle Regeln.`: 規則の quelle（登録時の入力文）を1行ずつ。0件は `Nichts.`。
-- `Zeig alles über <NP>.`: その個体を含む全事実を上記の文形式で。0件は `Nichts.`。
-- `Zeig den Beweis.`: 直前の質問の証明木を `|- <目標>` と `   Fakt: …` / `   Regel: …` の字下げ行で。証明がなければ `kein Beweis` を含む行のみ。未質問なら `Nichts.`。
-- `Zeig die Lesarten.`: `Standard: <標準読み> · Offen: <逆スコープ読み>`（両者が一致する場合は `Standard: <読み>` のみ）。未設定なら `Nichts.`。論理式は変数を表層順に x,y,z,…、 `∃x(hund(x) ∧ ∀y(katze(y) → jagt(x,y)))` の形式。
-- `Hilfe.`: 上記コマンドの一覧を1行ずつ。
-- `Vergiss alles.` / `Zeig jeden Schritt.`: `Ok.`（語彙の `Definiere` 拡張は保持）。
-- `Definiere …`: `Einverstanden.`（§9 の標準形のみ受理。動詞は規則活用を自動生成）
-- `Berechne <式>.`: 結果を綴り字で返す（例: `Zweiundvierzig.`）。0除算は `Ich kann nicht durch null teilen。`、範囲外・オーバーフローは `Diese Zahl ist zu groß。`（E500）。
+### オプション
 
-## その他の確定事項
+| オプション | 意味 |
+|---|---|
+| `--datei <pfad>` | バッチ実行。行頭の `> ` を除去し、空行は飛ばす。stdout には応答だけを出す |
+| `--trace` | 7段トレース `[Morphologie] [Struktur] [Makros] [Rollen] [Skopus] [DRS] [Inferenz]` を stderr に出す（`Rollen` 以降は質問文のときだけ） |
+| `--offen` | 開世界。根拠なしの質問に `Nein.` ではなく `Ich weiß es nicht.` と答える |
 
-- SLD導出深さの上限は **100** に固定（ループ検出で E600 `Diese Frage führt zu einer zu langen Herleitung。`）。
-- 個体IDは「語頭の衝突しない最短接頭辞 + `_` + 連番」（Hund→`h_1`, Katze→`k_1`, Knochen→`kn_1`）。
-- Präteritumは意味論では現在形と同一視（`war` ≡ `ist`）。traceでは時制を表示するため入力どおり。
-- 質問文はWissenを変更しません。質問内の未知の定名詞句は質問ローカルに一時個体化＋種類条件を前提としてのみ使います。
-- 叙述文中の未知の定名詞句・不定名詞句は新規個体化し、種類事実を登録します（登録順: 定冠詞の自動個体化の種類事実 → 主事実 → 不定詞由来の種類事実）。
-- `denn` 根拠文: 事実は登録文（quelle）を小文字で開始、規則は包括文（例: `jeder Hund mit einem Knochen ist glücklich`）または陰性規則のquelle。種類事実は根拠に数えません。複数根拠は `, und ` で接続。
-- Belnap四値: TRUE は根拠単一なら `Ja.`、複数なら `Ja, denn …`。FALSE は常に `Nein, denn …`。BOTH は `Ja und nein.`＋正→負の順に各行。NONE は `Nein.`（`--offen` で `Ich weiß es nicht.`）。
-- W質問は完全文で応答し、複数個体は `und` で列挙（`Der Hund jagt die Katze und die Maus.`）。0件は `Nichts.`（was）/ `Niemand.`（wer/wen）。
-- エラーは E100–E610 の全コードを `enum Fehler` のvariantとして持ち（`#[non_exhaustive]` なし）、ユーザーには text のみを表示します。
+`--datei` を省くと REPL になります（プロンプトなし、パイプ入力前提）。`Ende.` で `Auf Wiedersehen.` を出して終了します。
+`Zeig jeden Schritt.` でもトレースを切り替えられます。
 
 ## 構成
 
-- `zuse-core/` — ライブラリ。唯一の公開入口 `pub fn interpretiere(zeile: &str, wissen: &mut Wissen) -> Result<Antwort, Fehler>`。モジュールはパイプライン段階に1:1（tokenizer / morphologie / tfs / satztyp / parser / makro / qlf / drs / semantik / wissen / inferenz / antwort / fehler）。語彙は `zuse-core/lexikon.json`（serde, `deny_unknown_fields`、実行可能コードなし）。libルートに `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing))]`。
-- `zuse-cli/` — バイナリ `zuse`。REPL/バッチの入出力のみで解析状態を持ちません。
-- 直接依存クレートは serde / serde_json / clap / thiserror のみ（それ以外はそれらの推移的依存）。`rand`・時間系クレートは不使用で、同一入力への応答は常にバイト同一です。
+```
+zuse/
+├── build.sbt                 core / cli の2プロジェクト、zuseSkript タスク
+├── project/                  sbt 2.0.12、sbt-wartremover
+├── tests/sessions/           受け入れセッション（追記のみ）
+├── zuse-core/
+│   ├── src/main/resources/lexikon.json   語彙（実行可能コードなし）
+│   └── src/main/scala/zuse/
+│       ├── Zuse.scala        唯一の公開入口 interpretiere(zeile, wissen)
+│       ├── Tokenizer.scala   字句分割
+│       ├── Morphologie.scala lexikon.json の読み込み（ujson を手で走査）と形態解析
+│       ├── Tfs.scala         素性構造・単一化・項と置換
+│       ├── Satztyp.scala     V2 / V1 / W疑問 / 前置従属節 / 命令の判定
+│       ├── Parser.scala      句構造・命令文・Definiere
+│       ├── Makro.scala       マクロ展開（不変の Kontext を受け渡す）
+│       ├── Qlf.scala         量化子付き論理形式とスコープ読み
+│       ├── Drs.scala         DRS 表示
+│       ├── Semantik.scala    事実・規則の登録
+│       ├── Inferenz.scala    SLD 導出（深さ上限 100）・証明木
+│       ├── Antwort.scala     応答文字列（ドイツ語はすべてここ）・Berechne
+│       ├── Fehler.scala      12 個のエラーコード（sealed trait）
+│       └── Wissen.scala      状態を持つ唯一のクラス（var はここだけ）
+└── zuse-cli/
+    └── src/main/scala/zuse/cli/Main.scala   scopt による入出力だけ
+```
+
+処理は `Tokenizer → Morphologie → Satztyp/Parser → Makro → Semantik / Inferenz → Antwort` の順に流れます。
+各段は `Either[Fehler, X]` を返し、例外は使いません。トレースは常に組み立て、表示するかどうかは cli が決めます。
+
+## テスト
+
+| テスト | 場所 | 内容 |
+|---|---|---|
+| `SessionsTest` | cli | 別 JVM で `zuse.cli.Main --datei` を起動し、stdout が `.erwartet` とバイト一致・3回同一。`--trace`・REPL の `Ende.`・`--offen` も確認 |
+| `DeterminismusTest` | core | `interpretiere` で同じセッションを2回流し、応答列が同一かつ `.erwartet` と一致 |
+| `KonventionenTest` | core | `zuse-core/src/main/scala` の文字列リテラルとコメントを除いたコードを単語境界つきで走査し、`throw`・`null`・`asInstanceOf`・`Random`・`currentTimeMillis`・`nanoTime`・`mutable.Map`・`mutable.Set`・`HashMap` などが無いことを確認 |
+| ほか | core | エラーコードと文言、数詞の往復、形態解析、構文解析 |
+
+## 実装上の決定
+
+以前の Rust 実装（このリポジトリの履歴にあります）から移した際、次の点を改めました。
+
+- **エラー時の状態**: 文の処理が途中でエラーになったとき、Wissen を一切変更しません。
+- **トレース**: トレースは1行ごとに破棄します。オフの間の分を後からまとめて出すことはありません。
+- **Definiere した動詞の述語名**: 3人称単数形（例 `kocht`）を述語名にします。
+- **W質問の応答**: 目的語のない応答でも語の間の空白は1つです。
+- **前置詞句の格**: 前置詞の支配格を素性に入れます（E301 の文言に反映）。
 
 ## ライセンス
 
-MIT (LICENSE 参照)
+MIT（`LICENSE` 参照）
