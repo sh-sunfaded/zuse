@@ -11,8 +11,21 @@ object Zuse:
     val tokens = Tokenizer.tokenisiere(zeile)
     if tokens.forall(_.interp) then Right(Antwort.leer)
     else
-      val ergebnis = Morphologie.analysiere(tokens, wissen.lexikon).map { lesarten =>
-        (List(Spur("Morphologie", Morphologie.spurText(tokens, lesarten))), Antwort.leer)
-      }
-      ergebnis.foreach { case (spur, _) => wissen.spurAnhaengen(spur) }
-      ergebnis.map(_._2)
+      val (spur, ergebnis) = pipeline(tokens, wissen)
+      wissen.spurAnhaengen(spur)
+      ergebnis
+
+  /** 各段のトレースを積みながら解析する。途中で失敗してもそれまでのトレースは残す。 */
+  private def pipeline(tokens: List[Token], wissen: Wissen): (List[Spur], Either[Fehler, Antwort]) =
+    Morphologie.analysiere(tokens, wissen.lexikon) match
+      case Left(f) => (Nil, Left(f))
+      case Right(lesarten) =>
+        val s1 = List(Spur("Morphologie", Morphologie.spurText(tokens, lesarten)))
+        Satztyp.bestimme(tokens, lesarten) match
+          case Left(f) => (s1, Left(f))
+          case Right(typ) =>
+            val s2 = s1 :+ Spur("Struktur", typ.toString)
+            Parser.parse(tokens, lesarten, typ) match
+              case Left(f) => (s2, Left(f))
+              case Right(satz) =>
+                (s2 :+ Spur("Makros", satz.toString), Right(Antwort.leer))
