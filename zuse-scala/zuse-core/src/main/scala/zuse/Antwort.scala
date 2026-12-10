@@ -225,23 +225,25 @@ object Antwort:
 
   /** 数詞（綴り字・複数語・合成語）を値にする。 */
   def worteZuZahl(worte: List[String]): Option[Long] =
+    worteZuGrosszahl(worte).filter(_.isValidLong).map(_.toLong)
+
+  /** 数詞を任意精度で値にする（桁あふれは呼び出し側で E500 に分類）。 */
+  private def worteZuGrosszahl(worte: List[String]): Option[BigInt] =
     val zerlegt: Option[List[String]] =
       worte.foldLeft(Option(List.empty[String])) { (acc, w) =>
         if istZiffern(w) then None else acc.flatMap(a => splitZahlwort(w).map(a ++ _))
       }
     zerlegt.flatMap { ms =>
-      ms.foldLeft(Option((0L, 0L))) { (acc, m) =>
+      ms.foldLeft(Option((BigInt(0), BigInt(0)))) { (acc, m) =>
         acc.flatMap { case (total, current) =>
+          val basis = if current == BigInt(0) then BigInt(1) else current
           m match
             case "und"     => Some((total, current))
-            case "hundert" => Rechnen.mal(if current == 0L then 1L else current, 100L).map(c => (total, c))
-            case "tausend" =>
-              Rechnen.mal(if current == 0L then 1L else current, 1000L)
-                .flatMap(c => Rechnen.plus(total, c))
-                .map(t => (t, 0L))
-            case _ => morphemWert(m).flatMap(v => Rechnen.plus(current, v)).map(c => (total, c))
+            case "hundert" => Some((total, basis * 100))
+            case "tausend" => Some((total + basis * 1000, BigInt(0)))
+            case _         => morphemWert(m).map(v => (total, current + v))
         }
-      }.flatMap { case (t, c) => Rechnen.plus(t, c) }
+      }.map { case (t, c) => t + c }
     }
 
   /** オーバーフロー検査付きの整数演算（例外を投げず、範囲外は None）。 */
@@ -252,3 +254,202 @@ object Antwort:
     def mal(a: Long, b: Long): Option[Long]   = passt(BigInt(a) * BigInt(b))
     def geteilt(a: Long, b: Long): Option[Long] =
       if b == 0L then None else passt(BigInt(a) / BigInt(b))
+
+  // -------------------------------------------------------------------------
+  // Belnap 四値応答と denn 根拠文
+  // -------------------------------------------------------------------------
+  import scala.collection.immutable.TreeSet
+
+  private def gruende(proofs: List[Beweis]): (TreeSet[Int], TreeSet[Int]) =
+    proofs.foldLeft((TreeSet.empty[Int], TreeSet.empty[Int])) { case ((f, r), p) => (f ++ p.fakten, r ++ p.regeln) }
+
+  private def nichtSortaleFakten(fakten: TreeSet[Int], wissen: Wissen): List[Fakt] =
+    fakten.toList.flatMap(i => wissen.fakten.lift(i).toList).filterNot(wissen.istSortal)
+
+  /** 根拠の個数（種類事実は数えない）。 */
+  private def grundzahl(proofs: List[Beweis], wissen: Wissen): Int =
+    val (f, r) = gruende(proofs)
+    nichtSortaleFakten(f, wissen).length + r.size
+
+  private def ohneSchlusspunkt(s: String): String = s.reverse.dropWhile(_ == '.').reverse
+
+  /** denn 根拠文: 事実（登録文を小文字で開始）＋規則（包括文）を ", und " で接続。 */
+  private def dennText(proofs: List[Beweis], wissen: Wissen): String =
+    val (f, r) = gruende(proofs)
+    val ausFakten = nichtSortaleFakten(f, wissen).map(x => kleinAnfang(ohneSchlusspunkt(x.quelle)))
+    val ausRegeln = r.toList.flatMap(i => wissen.regeln.lift(i).toList).map { regel =>
+      if regel.negativ then kleinAnfang(ohneSchlusspunkt(regel.quelle)) else regelGenerisch(regel, wissen)
+    }
+    // 隣接する重複を除く
+    val texte = (ausFakten ++ ausRegeln).foldRight(List.empty[String]) { (t, acc) =>
+      if acc.headOption.contains(t) then acc else t :: acc
+    }
+    texte.mkString(Texte.grundTrenner)
+
+  /** 正の規則を包括文に再文する。例: glücklich(X) :- hund(X), knochen(K), hat(X,K)
+    * → "jeder Hund mit einem Knochen ist glücklich"。
+    */
+  private def regelGenerisch(r: Regel, wissen: Wissen): String =
+    r.kopf.args.headOption match
+      case Some(subj @ Term.Var(_)) =>
+        def sortalVon(t: Term): List[(String, Lexem)] =
+          r.koerper.filter(b => b.args == List(t)).flatMap(b => wissen.nomenZuPraedikat(b.praedikat).toList)
+        val nomen = sortalVon(subj).lastOption.fold(Texte.ding)(_._1)
+        val mit = r.koerper.collect { case Atom(_, List(`subj`, other)) => other }.flatMap { other =>
+          sortalVon(other).headOption.toList.map { case (k, l) =>
+            s" ${Texte.mit} ${Texte.artikelIndefinit(Kasus.Dat, l.genus.getOrElse(Genus.N))} $k"
+          }
+        }
+        val kopf =
+          if wissen.istAdjektiv(r.kopf.praedikat) then s" ${Texte.ist} ${r.kopf.praedikat}" else s" ${r.kopf.praedikat}"
+        s"${Texte.jeder} $nomen${mit.mkString}$kopf"
+      case _ => kleinAnfang(r.quelle)
+
+  def belnapAntwort(pos: List[Beweis], neg: List[Beweis], wissen: Wissen): Antwort =
+    (pos.nonEmpty, neg.nonEmpty) match
+      case (true, true) =>
+        Antwort(List(Texte.jaUndNein, Texte.jaDenn(dennText(pos, wissen)), Texte.neinDenn(dennText(neg, wissen))))
+      case (true, false) =>
+        if grundzahl(pos, wissen) <= 1 then eins(Texte.ja) else eins(Texte.jaDenn(dennText(pos, wissen)))
+      case (false, true)  => eins(Texte.neinDenn(dennText(neg, wissen)))
+      case (false, false) => eins(if wissen.offen then Texte.weissNicht else Texte.nein)
+
+  // -------------------------------------------------------------------------
+  // 事実・個体のドイツ語再文
+  // -------------------------------------------------------------------------
+  private def npText(id: String, kasus: Kasus, wissen: Wissen): String =
+    wissen.individuen.get(id).fold(id)(i => s"${Texte.artikelDefinit(kasus, i.genus, Numerus.Sg)} ${i.lemma}")
+
+  /** 事実を自然なドイツ語の文にする（既知個体は定冠詞）。 */
+  def faktZuSatz(f: Fakt, wissen: Wissen): String =
+    f.args match
+      case Nil => s"${f.praedikat}."
+      case erstes :: rest =>
+        val subj = npText(erstes, Kasus.Nom, wissen)
+        val kern =
+          if rest.isEmpty then
+            wissen.nomenZuPraedikat(f.praedikat) match
+              case Some((nomen, _)) =>
+                val g = wissen.individuen.get(erstes).fold(Genus.N)(_.genus)
+                s"$subj ${Texte.ist} ${Texte.artikelIndefinit(Kasus.Nom, g)} $nomen"
+              case None =>
+                if wissen.istAdjektiv(f.praedikat) then s"$subj ${Texte.ist} ${f.praedikat}" else s"$subj ${f.praedikat}"
+          else
+            val objekte = wissen.verbLemma(f.praedikat).flatMap(wissen.lexikon.get).toList.flatMap { lexem =>
+              val slots = lexem.makro match
+                case Some(MacroTyp.PraedikatRahmen(_, s)) => s
+                case _                                    => Nil
+              rest.zipWithIndex.map { case (arg, i) =>
+                npText(arg, slots.lift(i + 1).fold(Kasus.Akk)(_.casus), wissen)
+              }
+            }
+            (s"$subj ${f.praedikat}" :: objekte).mkString(" ")
+        grossAnfang(kern + (if f.polaritaet then "" else s" ${Texte.nicht}") + ".")
+
+  /** W 質問への応答。完全文で応答し、複数個体は und で列挙。 */
+  def whAntwort(ziel: Atom, pos: List[Beweis], wh: Wh, wissen: Wissen): Antwort =
+    val loesungen = pos.flatMap { p =>
+      p.subst.get("?wh").toList.collect { case Term.Konst(c) => c }.filter { c =>
+        val menschlich =
+          wissen.individuen.get(c).flatMap(i => wissen.lexikon.get(i.lemma)).exists(_.menschlich)
+        menschlich == wh.menschlich
+      }
+    }.distinct
+    if loesungen.isEmpty then eins(if wh.menschlich then Texte.niemand else Texte.nichts)
+    else
+      val undTrenner = s" ${Texte.und} "
+      def konstText(t: Option[Term], k: Kasus): Option[String] = t.collect { case Term.Konst(c) => npText(c, k, wissen) }
+      val teile =
+        if wh.casus == Kasus.Nom then
+          List(Some(loesungen.map(npText(_, Kasus.Nom, wissen)).mkString(undTrenner)), Some(ziel.praedikat),
+            konstText(ziel.args.lift(1), Kasus.Akk))
+        else
+          List(konstText(ziel.args.headOption, Kasus.Nom), Some(ziel.praedikat),
+            Some(loesungen.map(npText(_, wh.casus, wissen)).mkString(undTrenner)))
+      eins(grossAnfang(teile.flatten.filter(_.nonEmpty).mkString(" ") + "."))
+
+  /** 証明木の行（Zeig den Beweis. 用）。 */
+  def beweisZeilen(proofs: List[Beweis], wissen: Wissen): List[String] =
+    if proofs.isEmpty then List(Texte.keinBeweis)
+    else
+      proofs.flatMap { p =>
+        s"|- ${p.ziel}" ::
+          (p.fakten.toList.flatMap(i => wissen.fakten.lift(i).toList).map(f => s"   Fakt: ${f.atom}") ++
+            p.regeln.toList.flatMap(i => wissen.regeln.lift(i).toList).map(r => s"   Regel: ${r.quelle}"))
+      }
+
+  // -------------------------------------------------------------------------
+  // 命令文
+  // -------------------------------------------------------------------------
+  private def oderNichts(zeilen: List[String]): Antwort = if zeilen.isEmpty then eins(Texte.nichts) else Antwort(zeilen)
+
+  def befehlAntwort(b: Befehl, wissen: Wissen): Either[Fehler, Antwort] = b match
+    case Befehl.Berechne(worte) => berechne(worte)
+    case Befehl.ZeigFakten      => Right(oderNichts(wissen.fakten.toList.map(faktZuSatz(_, wissen))))
+    case Befehl.ZeigRegeln      => Right(oderNichts(wissen.regeln.toList.map(_.quelle)))
+    case Befehl.ZeigUeber(nps) =>
+      for
+        np <- nps.headOption.toRight(Fehler.e310("Zeig", "alles", None))
+        id <- Makro.referenzId(wissen, np)
+      yield oderNichts(wissen.fakten.toList.filter(_.args.contains(id)).map(faktZuSatz(_, wissen)))
+    case Befehl.ZeigBeweis   => Right(oderNichts(wissen.letzterBeweis))
+    case Befehl.ZeigLesarten => Right(eins(wissen.letzteLesarten.fold(Texte.nichts)(Texte.lesarten.tupled)))
+    case Befehl.ZeigSchritt =>
+      wissen.trace = !wissen.trace
+      Right(eins(Texte.ok))
+    case Befehl.VergissAlles =>
+      wissen.vergissAlles()
+      Right(eins(Texte.ok))
+    case Befehl.Definiere(_) => Right(eins(Texte.einverstanden))
+    case Befehl.Hilfe        => Right(Antwort(Texte.hilfe))
+    case Befehl.Ende         => Right(eins(Texte.aufWiedersehen))
+
+  // -------------------------------------------------------------------------
+  // Berechne <式>. 優先度: mal / geteilt durch > plus / minus、左結合、オーバーフロー検査付き
+  // -------------------------------------------------------------------------
+  private type Schritt = Either[Fehler, (Long, Int)]
+
+  def berechne(worte: List[String]): Either[Fehler, Antwort] =
+    val toks = worte.toVector
+    ausdruck(toks, 0).flatMap { case (wert, pos) =>
+      if pos != toks.length then Left(Fehler.e310("Berechne", toks.lift(pos).getOrElse(""), None))
+      else
+        zahlZuWort(wert)
+          .map(w => eins(grossAnfang(w) + "."))
+          .toRight(Fehler.e500ZuGross(None))
+    }
+
+  private def zuGross[A](o: Option[A]): Either[Fehler, A] = o.toRight(Fehler.e500ZuGross(None))
+
+  private def ausdruck(toks: Vector[String], pos: Int): Schritt =
+    def weiter(wert: Long, p: Int): Schritt = toks.lift(p) match
+      case Some("plus")  => term(toks, p + 1).flatMap { case (r, q) => zuGross(Rechnen.plus(wert, r)).flatMap(weiter(_, q)) }
+      case Some("minus") => term(toks, p + 1).flatMap { case (r, q) => zuGross(Rechnen.minus(wert, r)).flatMap(weiter(_, q)) }
+      case _             => Right((wert, p))
+    term(toks, pos).flatMap { case (w, p) => weiter(w, p) }
+
+  private def term(toks: Vector[String], pos: Int): Schritt =
+    def weiter(wert: Long, p: Int): Schritt = toks.lift(p) match
+      case Some("mal") =>
+        faktor(toks, p + 1).flatMap { case (r, q) => zuGross(Rechnen.mal(wert, r)).flatMap(weiter(_, q)) }
+      case Some("geteilt") =>
+        if !toks.lift(p + 1).contains("durch") then Left(Fehler.e310("geteilt", "durch", None))
+        else
+          faktor(toks, p + 2).flatMap { case (r, q) =>
+            if r == 0L then Left(Fehler.e500DurchNull(None))
+            else zuGross(Rechnen.geteilt(wert, r)).flatMap(weiter(_, q))
+          }
+      case _ => Right((wert, p))
+    faktor(toks, pos).flatMap { case (w, p) => weiter(w, p) }
+
+  private def faktor(toks: Vector[String], pos: Int): Schritt =
+    toks.lift(pos) match
+      case None => Left(Fehler.e310("Berechne", "", None))
+      case Some(t) if istZiffern(t) => zuGross(t.toLongOption).map(w => (w, pos + 1))
+      case Some(t) if istZahlMorphem(t) =>
+        val ende = Iterator.from(pos).find(i => !toks.lift(i).exists(istZahlMorphem)).getOrElse(toks.length)
+        worteZuGrosszahl(toks.slice(pos, ende).toList) match
+          case None                    => Left(Fehler.e310("Berechne", t, None))
+          case Some(b) if b.isValidLong => Right((b.toLong, ende))
+          case Some(_)                 => Left(Fehler.e500ZuGross(None))
+      case Some(t) => Left(Fehler.e310("Berechne", t, None))
