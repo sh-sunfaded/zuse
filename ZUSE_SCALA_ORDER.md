@@ -51,7 +51,7 @@ zuse-scala/
   - `org.scalameta:munit` — テスト専用（% Test）
   - sbt プラグイン `org.wartremover:sbt-wartremover` — 制約 lint 専用
 - **それ以外のライブラリ（cats / zio / circe 等）は禁止**。標準ライブラリのみで書く
-- コンパイラオプション: `-Xfatal-warnings`（警告ゼロを強制）
+- コンパイラオプション: `-Werror`（警告ゼロを強制。Scala 3.9 では `-Xfatal-warnings` は非推奨エイリアスなので使わない。`-deprecation -feature -unchecked` も併用推奨）
 
 ## 4. 言語制約（設計原則⑤⑨の Scala での実現）
 
@@ -59,18 +59,18 @@ zuse-scala/
 
 ```scala
 // zuse-core の build.sbt
-wartremoverErrors ++= Warts.unsafe   // Throw, Null, Var, AsInstanceOf, MutableDataStructures 等
+wartremoverErrors ++= Warts.unsafe ++ Seq(Wart.MutableDataStructures)   // Throw, Null, Var, AsInstanceOf, 可変構造 等（Warts.unsafe に MutableDataStructures は含まれないため追加）
 ```
 
 加えて以下を規約とし、テストで検証する:
 
 - `throw` / `try` / `catch` 禁止。全段階 `Either[Fehler, X]` で返す
 - `null` 禁止。`Option` で代替
-- `var` は **Wissen クラスのフィールドのみ許可**（後述）。それ以外の `var` 禁止
+- `var` は **Wissen クラスのフィールドのみ許可**（`@SuppressWarnings` を付けて wartremover を局所解除する）。それ以外の `var` 禁止
 - 可変コレクション禁止。連想容器は **`scala.collection.immutable.TreeMap` / `TreeSet` のみ**（順序は `Ordering` で定義）。`HashMap` 禁止。一覧は登録順の `List`/`Vector`
 - `scala.util.Random`、`System.currentTimeMillis` / `nanoTime` 等の時間API禁止（grepテストで検出）
 - `asInstanceOf` 禁止。パターンマッチで網羅させる
-- 整数演算はオーバーフロー検査付き（`Math.addExact` 等、または `Either` で包む）
+- 整数演算はオーバーフロー検査付き（`Math.addExact` 等の例外を投げるAPIは使わず、範囲を手で検査して `Either` で返す）
 - デバッグ用 `println` は core に残さない（trace は stderr のみ、後述）
 
 wartremover で検出できないもの（Random/時間/HashMap/throw の文字列）は、テストで `core/src` を走査して検出するテストを書くこと（§10 参照）。
@@ -84,9 +84,9 @@ wartremover で検出できないもの（Random/時間/HashMap/throw の文字�
 | ③ | 応答はドイツ語のみ | 応答文字列は Antwort.scala に局在 |
 | ④ | trace 常時構築 | 各段は `(値, Spur)` を返す。`type Trace[A] = Either[Fehler, (A, Spur)]` 等の専用型を定義してもよい。全中間表現に toString を実装 |
 | ⑤ | 全段階 Result・例外禁止 | `Either[Fehler, X]` 徹底。throw 禁止（wartremover） |
-| ⑥ | 拒否より推論 | `sealed trait Fehler` + case class で全エラーコード E100〜E610 を網羅。パターンマッチはコンパイラが網羅性検査する |
+| ⑥ | 拒否より推論 | `sealed trait Fehler` + case class で全エラーコード（E100, E200, E201, E202, E210, E300, E301, E310, E400, E401, E500, E600 の12コード）を網羅。パターンマッチはコンパイラが網羅性検査する |
 | ⑦ | 表層固定・内部精査 | 受け入れセッションは追記のみ |
-| ⑧ | マクロは宣言的データ | `enum MacroTyp`（閉集合12型）＋ case class。upickle でデシリアライズし未知フィールドを拒否 |
+| ⑧ | マクロは宣言的データ | `enum MacroTyp`（閉集合12型）＋ case class。upickle のマクロ派生は使わず `ujson.Value` を手でたどって読み、未知フィールドを拒否する |
 | ⑨ | 決定論性 | TreeMap/TreeSet のみ、Random/時間禁止、e2e セッションで実証（2回実行同一・3回バイナリ実行同一テスト） |
 
 ## 6. アーキテクチャと型設計
@@ -110,20 +110,21 @@ Tokenizer → Morphologie → Satztyp → Parser (TFS単一化) → Makro (束�
 
 - **Phase 0 (MVP)**: 現在形・Nom/Akk・V2/V1・正の事実・疑問・命令一式・trace・エラー。マクロ: Prädikat-Rahmen / Sortal / Referenz / Individuation / Eigenschaft / Modifikator / Meta
 - **Phase 1**: Dativ・前置詞・従属節・Präteritum・規則・SLD・証明木と根拠・kein/nicht・陰性事実・NAF・スコープ（語順制御込み）・四値応答（Belnap）・--offen・`Zeig die Lesarten.`。マクロ: Universal / Negation / Pol / Kasus-Rahmen
-- **スコープ外（実装禁止）**: Phase 2 以降 — DRS照応（代名詞・ドンキー文・省略・所有冠詞・複数形・V1-Konditional）、Phase 3 全般（分離動詞・受動・話法・Genitiv・属性形容詞・時制意味論・対比否定・genericity・Komposita・一般化量指定子）
+- **スコープ外（実装禁止）**: Phase 2 以降 — DRS照応（代名詞・ドンキー文・省略・所有冠詞・複数形・V1-Konditional）、Phase 3 全般（分離動詞・受動・話法・Genitiv・属性形容詞・時制意味論・対比否定・genericity・Komposita・一般化量指定子）。ただし Phase 2 用の E401 と Anapher マクロ型は「型として定義するだけ」でよい（展開はしない）
 
 ## 8. 実行モデルと CLI
 
 - 起動引数: `zuse [--trace] [--offen] [--datei <skript.zuse>]`
 - `--datei`: バッチ実行。stdout は**応答のみ**（各入力行への応答行。叙述文・規則文は無出力）。入力行先頭の `> ` は除去。エラーが出ても後続行を処理しエラー文を1行出力
-- `--trace`: 7段トレース `[Morphologie] [Struktur] [Makros] [Rollen] [Skopus] [DRS] [Inferenz]` を **stderr** へ（stdout は応答のみ）。`Zeig jeden Schritt.` でも on/off、応答は `Ok.`
+- `--trace`: 7段トレース `[Morphologie] [Struktur] [Makros] [Rollen] [Skopus] [DRS] [Inferenz]` を **stderr** へ（stdout は応答のみ。Rollen 以降の段は質問文のときだけ出す）。`Zeig jeden Schritt.` でも on/off、応答は `Ok.`
+- `zuse` コマンドは sbt プラグインを追加せず、build.sbt の独自タスクで起動スクリプトを生成する
 - `--offen`: 閉世界デフォルト（NONE→`Nein.`）を開世界（NONE→`Ich weiß es nicht.`）に切替
 - REPL はプロンプトなし・パイプ入力前提。`Ende.` で `Auf Wiedersehen.` を出して終了
 - cli は入出力のみ。core は一切例外を投げない
 
 ## 9. 応答形式の実装者定義（確定済み・変更禁止）
 
-すべて deterministic（連想容器は TreeMap/TreeSet、一覧は登録順の List）:
+すべて deterministic（連想容器は TreeMap/TreeSet、一覧は登録順の List）。**応答文中の句点はすべて ASCII の `.`**（全角「。」は使わない）:
 
 - `Zeig alle Fakten.`: 登録順に1行1文。既知個体は定冠詞で再文。種類事実 `Der Hund ist ein Hund.`、形容詞 `Der Hund ist müde.`、1項動詞 `Der Hund schläft.`、2項動詞 `Der Hund jagt die Katze.`、否定は文末 ` nicht`。0件は `Nichts.`
 - `Zeig alle Regeln.`: 規則の quelle（登録時の入力文）を1行ずつ。0件は `Nichts.`
@@ -133,7 +134,7 @@ Tokenizer → Morphologie → Satztyp → Parser (TFS単一化) → Makro (束�
 - `Hilfe.`: 上記コマンド一覧を1行ずつ
 - `Vergiss alles.` / `Zeig jeden Schritt.`: `Ok.`（`Definiere` 拡張語彙は保持）
 - `Definiere …`: `Einverstanden.`（標準形のみ受理。動詞は規則活用を自動生成）
-- `Berechne <式>.`: 結果を綴り字で返す（例: `Zweiundvierzig.`）。0除算は `Ich kann nicht durch null teilen。`、範囲外・オーバーフローは `Diese Zahl ist zu groß。`（E500）
+- `Berechne <式>.`: 結果を綴り字で返す（例: `Zweiundvierzig.`）。0除算は `Ich kann nicht durch null teilen.`、範囲外・オーバーフローは `Diese Zahl ist zu groß.`（E500）
 
 ## 10. 受け入れセッションとテスト要件
 
@@ -141,13 +142,13 @@ Tokenizer → Morphologie → Satztyp → Parser (TFS単一化) → Makro (束�
 
 テスト（MUnit）:
 
-1. `SessionsTest`（cli）: `zuse --datei tests/sessions/phaseN.zuse` の stdout が `phaseN.erwartet` と**バイト一致**。かつ3回実行でバイト同一
+1. `SessionsTest`（cli）: `Test / fork := true` にし、別 JVM で `zuse.cli.Main --datei tests/sessions/phaseN.zuse` を実際に起動して stdout を取得し、`phaseN.erwartet` と**バイト一致**すること。かつ3回実行でバイト同一であること
 2. `DeterminismusTest`（core）: 同一セッションを `interpretiere` で2回実行し応答列が同一。かつ phase0/phase1 の応答が `.erwartet` と一致
-3. 制約走査テスト: `zuse-core/src/main/scala` を再帰的に読み、禁止パターン（`throw `, `null`, `asInstanceOf`, `scala.util.Random`, `currentTimeMillis`, `nanoTime`, `mutable.Map`, `mutable.Set`, `HashMap`）が存在しないことを検証するテストを書く（wartremover で検出できないもの用）
+3. 制約走査テスト: `zuse-core/src/main/scala` を再帰的に読み、**文字列リテラルとコメントを除いたコード部分**に対して禁止パターン（`throw`, `null`, `asInstanceOf`, `scala.util.Random`, `currentTimeMillis`, `nanoTime`, `mutable.Map`, `mutable.Set`, `HashMap`）を**単語境界つき**（例: `\bnull\b`）で照合し、存在しないことを検証するテストを書く（wartremover で検出できないもの用）。応答文中のドイツ語の `null`（例: `Ich kann nicht durch null teilen.`）は禁止対象外
 
 ## 11. その他の確定事項
 
-- SLD導出深さ上限は **100** 固定（ループ検出で E600 `Diese Frage führt zu einer zu langen Herleitung。`）
+- SLD導出深さ上限は **100** 固定（ループ検出で E600 `Diese Frage führt zu einer zu langen Herleitung.`）
 - 個体IDは「語頭の衝突しない最短接頭辞 + `_` + 連番」（Hund→`h_1`, Katze→`k_1`, Knochen→`kn_1`）
 - Präteritumは意味論では現在形と同一視（`war` ≡ `ist`）。trace では入力どおり表示
 - 疑問文は Wissen を変更しない。質問内の未知の定名詞句は質問ローカルに一時個体化＋種類条件を前提としてのみ使用
@@ -155,11 +156,11 @@ Tokenizer → Morphologie → Satztyp → Parser (TFS単一化) → Makro (束�
 - `denn` 根拠文: 事実は登録文（quelle）を小文字で開始、規則は包括文または陰性規則の quelle。種類事実は根拠に数えない。複数根拠は `, und ` で接続
 - Belnap四値: TRUE は根拠単一なら `Ja.`、複数なら `Ja, denn …`。FALSE は常に `Nein, denn …`。BOTH は `Ja und nein.`＋正→負の順に各行。NONE は `Nein.`（`--offen` で `Ich weiß es nicht.`）
 - W質問は完全文で応答し、複数個体は `und` で列挙。0件は `Nichts.`（was）/ `Niemand.`（wer/wen）
-- エラーは E100〜E610 の全コードを `sealed trait Fehler` の case class として持ち、ユーザーには text のみ表示
+- エラーは E100, E200, E201, E202, E210, E300, E301, E310, E400, E401, E500, E600 の12コードを `sealed trait Fehler` の case class として持ち、ユーザーには text のみ表示（E610 は存在しない）
 
 ## 12. 成果物と受け入れ基準（すべて満たすこと）
 
-- [ ] `sbt compile` が `-Xfatal-warnings` 下で警告ゼロ
+- [ ] `sbt compile` が `-Werror` 下で警告ゼロ
 - [ ] `sbt test` 全緑（§10 の3種すべて）
 - [ ] wartremover 違反ゼロ
 - [ ] 制約走査テストが緑（§10-3）
@@ -177,6 +178,10 @@ Tokenizer → Morphologie → Satztyp → Parser (TFS単一化) → Makro (束�
 6. M5: cli（Main.scala）、SessionsTest、DeterminismusTest、制約走査テスト、README
 
 各段階で `sbt test` が緑であること。セッションは追記のみで、既存の期待出力を変えてはならない。
+
+## 置き場所
+
+このリポジトリ直下に `zuse-scala/` を新設する。既存の Rust 実装（`zuse-core/`, `zuse-cli/`）は一切変更しない。作業ブランチは `claude/brave-allen-ilo20b` とする。
 
 ---
 
