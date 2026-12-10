@@ -8,5 +8,11 @@ package zuse
 object Zuse:
   /** 唯一の公開入口。REPL も --datei もこの関数だけを呼ぶ。 */
   def interpretiere(zeile: String, wissen: Wissen): Either[Fehler, Antwort] =
-    val _ = (zeile, wissen)
-    Right(Antwort.leer)
+    val tokens = Tokenizer.tokenisiere(zeile)
+    if tokens.forall(_.interp) then Right(Antwort.leer)
+    else
+      val ergebnis = Morphologie.analysiere(tokens, wissen.lexikon).map { lesarten =>
+        (List(Spur("Morphologie", Morphologie.spurText(tokens, lesarten))), Antwort.leer)
+      }
+      ergebnis.foreach { case (spur, _) => wissen.spurAnhaengen(spur) }
+      ergebnis.map(_._2)
