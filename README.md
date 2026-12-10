@@ -5,7 +5,7 @@
 
 ## 必要環境
 
-- JDK 17 以上（JDK 21 で確認）
+- JDK 17 以上（JDK 21 で確認）。JDK 24 以降では、Scala 標準ライブラリ由来の `sun.misc.Unsafe` に関する警告が stderr に出ます。応答（stdout）には影響しません
 - sbt 2.x（`project/build.properties` で 2.0.12 を指定）
 - Scala 3.9.0（sbt が取得）
 
@@ -21,7 +21,14 @@ sbt compile
 sbt testFull
 ```
 
-sbt 2 の `test` は差分実行（testQuick）です。全テストを必ず流すときは `testFull` を使います。
+キャッシュを消してから全テストを流すときは、次のように実行します。
+
+```bash
+sbt "clean; testFull"
+```
+
+- sbt 2 の `test` は差分実行（testQuick）です。全テストを必ず流すときは `testFull` を使います。
+- sbt 2 はシンクライアントで動くことがあります（`entering thin client` と表示される）。この場合、`sbt clean testFull` のように並べたコマンドは1つのコマンドとして送られ、構文エラーになります。複数のコマンドを1回で実行するときは、`;` で区切って全体を引用符で囲んでください。
 `scalacOptions` は `-Werror -deprecation -feature -unchecked` で、警告が1つでも出るとビルドが失敗します。
 core は `wartremoverErrors ++= Warts.unsafe`（＋`MutableDataStructures`）でコンパイルします。
 
