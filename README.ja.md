@@ -1,119 +1,58 @@
-# Zuse（Scala 3 実装）
+# Zuse
 
 [English](README.md) | 日本語
 
-正しいドイツ語を1行ずつ解釈・実行する対話型処理系 Zuse の Scala 3 実装です。
-仕様は `ZUSE_SCALA_ORDER.md`。範囲は **Phase 0＋1** のみです。
+ドイツ語の文をプログラムとして実行する対話型の処理系です。事実や規則をドイツ語で教えると、質問にドイツ語で答え、理由も示します。Scala 3で書いています。
 
-## 必要環境
-
-- JDK 17 以上（JDK 21 で確認）。JDK 24 以降では、Scala 標準ライブラリ由来の `sun.misc.Unsafe` に関する警告が stderr に出ます。応答（stdout）には影響しません
-- sbt 2.x（`project/build.properties` で 2.0.12 を指定）
-- Scala 3.9.0（sbt が取得）
-
-依存は upickle（JSON）、scopt（CLI）、munit（テスト）、sbt-wartremover（lint）だけです。
-
-## ビルドとテスト
-
-```bash
-sbt compile
+```text
+> Wenn ein Hund einen Knochen hat, dann ist der Hund glücklich.
+> Der Hund hat einen Knochen.
+> Ist der Hund glücklich?
+Ja, denn der Hund hat einen Knochen, und jeder Hund mit einem Knochen ist glücklich.
 ```
 
-```bash
-sbt testFull
+(犬は骨を持っていれば幸せだ。その犬は骨を持っている。その犬は幸せか? → はい、なぜなら…)
+
+## 動かし方
+
+JDK 17以上とsbt 2.xが必要です。
+
+```sh
+git clone https://github.com/sh-sunfaded/zuse
+cd zuse
+sbt cli/zuseSkript   # 起動スクリプト ./zuse を作る
+./zuse               # 対話モード。「Ende.」で終了
 ```
 
-キャッシュを消してから全テストを流すときは、次のように実行します。
+上の例の `>` は入力行の印です。実際には表示されないので、1行に1文ずつ入力してください。ファイルからも実行できます。
 
-```bash
-sbt "clean; testFull"
-```
-
-- sbt 2 の `test` は差分実行（testQuick）です。全テストを必ず流すときは `testFull` を使います。
-- sbt 2 はシンクライアントで動くことがあります（`entering thin client` と表示される）。この場合、`sbt clean testFull` のように並べたコマンドは1つのコマンドとして送られ、構文エラーになります。複数のコマンドを1回で実行するときは、`;` で区切って全体を引用符で囲んでください。
-`scalacOptions` は `-Werror -deprecation -feature -unchecked` で、警告が1つでも出るとビルドが失敗します。
-core は `wartremoverErrors ++= Warts.unsafe`（＋`MutableDataStructures`）でコンパイルします。
-
-## 実行
-
-起動スクリプト `./zuse` を build.sbt の独自タスクで生成します（sbt プラグインは使いません）。
-
-```bash
-sbt cli/zuseSkript
-```
-
-```bash
+```sh
 ./zuse --datei tests/sessions/phase1.zuse
 ```
 
-```bash
-printf 'Der Hund jagt die Katze.\nJagt der Hund die Katze?\nEnde.\n' | ./zuse
-```
-
-sbt から直接実行することもできます。
-
-```bash
-sbt "cli/run --datei tests/sessions/phase0.zuse"
-```
-
-### オプション
-
-| オプション | 意味 |
+| オプション | 内容 |
 |---|---|
-| `--datei <pfad>` | バッチ実行。行頭の `> ` を除去し、空行は飛ばす。stdout には応答だけを出す |
-| `--trace` | 7段トレース `[Morphologie] [Struktur] [Makros] [Rollen] [Skopus] [DRS] [Inferenz]` を stderr に出す（`Rollen` 以降は質問文のときだけ） |
-| `--offen` | 開世界。根拠なしの質問に `Nein.` ではなく `Ich weiß es nicht.` と答える |
+| `--datei <ファイル>` | ファイルの文を順に実行する |
+| `--trace` | 解析と推論の途中経過を標準エラーに出す |
+| `--offen` | 根拠がない質問に「いいえ」ではなく「わからない」(`Ich weiß es nicht.`)と答える |
 
-`--datei` を省くと REPL になります（プロンプトなし、パイプ入力前提）。`Ende.` で `Auf Wiedersehen.` を出して終了します。
-`Zeig jeden Schritt.` でもトレースを切り替えられます。
+## 扱える文
 
-## 仕様と設計
+- 平叙文、質問、命令
+- `Wenn …, dann …` や `Jeder …` による規則
+- 否定。矛盾する事実があると `Ja und nein.` と答えます
+- 従属節、与格、前置詞
 
-- 仕様書（発注書）: [`ZUSE_SCALA_ORDER.md`](ZUSE_SCALA_ORDER.md) — 自足した1ファイル。目的・技術スタック・言語制約・設計原則・応答形式・受け入れ基準・セッション資産・文法リファレンスを収録
-- 設計原則の要点: 唯一の公開入口 `interpretiere`、全段階 `Either`（例外禁止）、応答はドイツ語のみ、`sealed trait Fehler` の12エラーコード、マクロは宣言的データのみ、決定論性（`TreeMap`/`TreeSet` のみ・乱数/時間API禁止）
-- フェーズ: Phase 0（基本文・事実・質問・命令）＋ Phase 1（規則・SLD・否定・NAF・Belnap四値・スコープ・従属節・Dativ・前置詞）を実装済み。Phase 2（DRS照応・ドンキー文・省略・所有冠詞・複数形・V1-Konditional）以降は未実装
-- 受け入れセッション: `tests/sessions/` の `.zuse` と `.erwartet` は追記のみ。出力はバイト一致で検証します
+代名詞などの照応、省略、所有冠詞、複数形にはまだ対応していません。語彙は[lexikon.json](zuse-core/src/main/resources/lexikon.json)にある単語だけです。
 
-## 構成
+## 開発
 
-```
-zuse/
-├── build.sbt                 core / cli の2プロジェクト、zuseSkript タスク
-├── project/                  sbt 2.0.12、sbt-wartremover
-├── tests/sessions/           受け入れセッション（追記のみ）
-├── zuse-core/
-│   ├── src/main/resources/lexikon.json   語彙（実行可能コードなし）
-│   └── src/main/scala/zuse/
-│       ├── Zuse.scala        唯一の公開入口 interpretiere(zeile, wissen)
-│       ├── Tokenizer.scala   字句分割
-│       ├── Morphologie.scala lexikon.json の読み込み（ujson を手で走査）と形態解析
-│       ├── Tfs.scala         素性構造・単一化・項と置換
-│       ├── Satztyp.scala     V2 / V1 / W疑問 / 前置従属節 / 命令の判定
-│       ├── Parser.scala      句構造・命令文・Definiere
-│       ├── Makro.scala       マクロ展開（不変の Kontext を受け渡す）
-│       ├── Qlf.scala         量化子付き論理形式とスコープ読み
-│       ├── Drs.scala         DRS 表示
-│       ├── Semantik.scala    事実・規則の登録
-│       ├── Inferenz.scala    SLD 導出（深さ上限 100）・証明木
-│       ├── Antwort.scala     応答文字列（ドイツ語はすべてここ）・Berechne
-│       ├── Fehler.scala      12 個のエラーコード（sealed trait）
-│       └── Wissen.scala      状態を持つ唯一のクラス（var はここだけ）
-└── zuse-cli/
-    └── src/main/scala/zuse/cli/Main.scala   scopt による入出力だけ
+```sh
+sbt testFull
 ```
 
-処理は `Tokenizer → Morphologie → Satztyp/Parser → Makro → Semantik / Inferenz → Antwort` の順に流れます。
-各段は `Either[Fehler, X]` を返し、例外は使いません。トレースは常に組み立て、表示するかどうかは cli が決めます。
-
-## テスト
-
-| テスト | 場所 | 内容 |
-|---|---|---|
-| `SessionsTest` | cli | 別 JVM で `zuse.cli.Main --datei` を起動し、stdout が `.erwartet` とバイト一致・3回同一。`--trace`・REPL の `Ende.`・`--offen` も確認 |
-| `DeterminismusTest` | core | `interpretiere` で同じセッションを2回流し、応答列が同一かつ `.erwartet` と一致 |
-| `KonventionenTest` | core | `zuse-core/src/main/scala` の文字列リテラルとコメントを除いたコードを単語境界つきで走査し、`throw`・`null`・`asInstanceOf`・`Random`・`currentTimeMillis`・`nanoTime`・`mutable.Map`・`mutable.Set`・`HashMap` などが無いことを確認 |
-| ほか | core | エラーコードと文言、数詞の往復、形態解析、構文解析 |
+仕様と設計は [ZUSE_SCALA_ORDER.md](ZUSE_SCALA_ORDER.md) にあります。
 
 ## ライセンス
 
-MIT（`LICENSE` 参照）
+[MIT](LICENSE)
